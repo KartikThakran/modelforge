@@ -1,0 +1,10 @@
+create table users(id serial primary key,email text unique not null,password text not null,role text not null check(role in ('admin','engineer','viewer')));
+create table sessions(token text primary key,uid int references users on delete cascade,expires timestamptz not null);
+create table models(slug text primary key,description text not null,active int,created timestamptz default now());
+create table versions(slug text references models,v int,artifact jsonb not null,metrics jsonb not null,baseline jsonb not null,created timestamptz default now(),tracked boolean default false,primary key(slug,v));
+alter table models add foreign key(slug,active) references versions(slug,v);
+create table releases(id bigserial primary key,slug text references models,v int,previous int,actor text,created timestamptz default now());
+create table predictions(id bigserial primary key,slug text,v int,inputs jsonb,output float8,ms float8,cached boolean,demo boolean,created timestamptz default clock_timestamp(),foreign key(slug,v) references versions);
+create index history on predictions(slug,v,id desc);
+create table jobs(id bigserial primary key,uid int references users,slug text,v int,inputs jsonb,result jsonb,status text default 'queued',created timestamptz default now(),foreign key(slug,v) references versions);
+create table reports(id bigserial primary key,slug text,v int,result jsonb,created timestamptz default now(),foreign key(slug,v) references versions);

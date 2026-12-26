@@ -1,0 +1,15 @@
+fastapi>=0.115,<1
+uvicorn
+psycopg[binary]>=3.2
+redis>=5
+argon2-cffi
+prometheus-client
+scikit-learn>=1.6
+xgboost>=3
+pandas<3
+numpy<3
+mlflow-skinny>=3,<4
+evidently>=0.7,<0.8
+pytest
+httpx
+email-validator
