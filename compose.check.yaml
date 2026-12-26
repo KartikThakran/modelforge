@@ -1,0 +1,12 @@
+services:
+  web:
+    ports: !override ["127.0.0.1:3089:80"]
+  worker:
+    environment:
+      MLFLOW_HTTP_REQUEST_MAX_RETRIES: 0
+  mlflow:
+    ports: !reset []
+  grafana:
+    ports: !reset []
+  prometheus:
+    ports: !reset []
