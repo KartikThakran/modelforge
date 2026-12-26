@@ -1,0 +1,8 @@
+*
+!frontend
+!backend
+!scripts/demo.sh
+!scripts
+frontend/node_modules
+frontend/dist
+backend/__pycache__

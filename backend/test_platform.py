@@ -1,14 +1,16 @@
 import os
-import uuid
 import secrets
+import uuid
+
+import numpy as np
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
-from engine import score, cache
-import numpy as np
+
+from engine import cache, score
 from main import app
-from worker import batch
 from seed import initialize
+from worker import batch
 
 
 @pytest.fixture
@@ -34,7 +36,7 @@ def client(monkeypatch):
 
 
 def test_math():
-    a = dict(kind="logistic", weights=[1, -2], bias=3)
+    a = {"kind": "logistic", "weights": [1, -2], "bias": 3}
     assert score(a, np.array([[3, 3]]))[0] == 0.5
     a["kind"] = "linear"
     assert score(a, np.array([[2, 3]]))[0] == -1
@@ -44,7 +46,7 @@ def test_platform(client):
     c = client
     assert c.get("/api/health").json()["setup"]
     assert c.get("/api/dashboard").status_code in (401, 403)
-    creds = dict(email="admin@example.org", password=secrets.token_hex())
+    creds = {"email": "admin@example.org", "password": secrets.token_hex()}
 
     def auth(path, body):
         r = c.post("/api/" + path, json=body)
@@ -64,10 +66,10 @@ def test_platform(client):
         c.get("/api/models/credit-risk/1/export").json()["artifact"]["kind"]
         == "logistic"
     )
-    spec = dict(
-        artifact=dict(kind="linear", features=["x"], weights=[2], bias=1),
-        baseline=[[x] for x in range(25)],
-    )
+    spec = {
+        "artifact": {"kind": "linear", "features": ["x"], "weights": [2], "bias": 1},
+        "baseline": [[x] for x in range(25)],
+    }
     data = dict(**spec, slug="unit-model", description="fixture")
     assert c.post("/api/models", json={**data, "baseline": [[1]]}).status_code == 422
     assert c.post("/api/models", json=data).status_code == 201
@@ -93,3 +95,40 @@ def test_platform(client):
     assert "forge_http" in c.get("/metrics").text
     assert c.post("/api/logout").is_success
     assert c.get("/api/dashboard").status_code == 401
+
+
+def test_access_and_validation(client):
+    c = client
+    password = secrets.token_hex()
+    for name in ["lead", "other"]:
+        creds = {"email": f"{name}@example.org", "password": password}
+        token = c.post("/api/register", json=creds).json()["token"]
+        if name == "lead":
+            admin = token
+            c.headers["Authorization"] = "Bearer " + token
+            jid = c.post("/api/batch/housing-price", json=[[1500, 4, 10]]).json()["id"]
+    c.headers["Authorization"] = "Bearer " + token
+    assert c.get(f"/api/jobs/{jid}").status_code == 404
+    assert c.get("/api/models/credit-risk/2/export").status_code == 403
+    assert c.post("/api/drift/credit-risk").status_code == 403
+    c.headers["Authorization"] = "Bearer " + admin
+    assert c.put("/api/users/1/viewer").status_code == 409
+    assert (
+        c.post(
+            "/api/predict/housing-price",
+            content="[1,NaN,3]",
+            headers={"Content-Type": "application/json"},
+        ).status_code
+        == 422
+    )
+    assert c.post("/api/deploy/housing-price/99").status_code == 404
+    assert c.post("/api/deploy/housing-price/rollback").status_code == 409
+    assert c.post("/api/batch/credit-risk", json=[[1, 2, 3]] * 1001).status_code == 422
+    assert (
+        c.post(
+            "/api/login", json={**creds, "password": secrets.token_hex()}
+        ).status_code
+        == 401
+    )
+    bad = c.post("/api/login", json={**creds, "password": "short"})
+    assert bad.status_code == 422 and "short" not in bad.text

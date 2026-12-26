@@ -2,6 +2,7 @@ import base64
 from pathlib import Path
 
 import numpy as np
+
 from engine import J, db, predict, score
 
 
@@ -68,23 +69,23 @@ def seed(c):
                 model = XGBClassifier(
                     n_estimators=40, max_depth=3, n_jobs=1, random_state=27
                 ).fit(x[:size], y[:size])
-                a = dict(
-                    kind="xgboost",
-                    raw=base64.b64encode(model.get_booster().save_raw()).decode(),
-                    features=names,
-                )
+                a = {
+                    "kind": "xgboost",
+                    "raw": base64.b64encode(model.get_booster().save_raw()).decode(),
+                    "features": names,
+                }
             else:
                 model = (
                     LinearRegression()
                     if regression
                     else LogisticRegression(max_iter=2000)
                 ).fit(x[:size], y[:size])
-                a = dict(
-                    kind="linear" if regression else "logistic",
-                    features=names,
-                    bias=float(np.ravel(model.intercept_)[0]),
-                    weights=model.coef_.flatten().tolist(),
-                )
+                a = {
+                    "kind": "linear" if regression else "logistic",
+                    "features": names,
+                    "bias": float(np.ravel(model.intercept_)[0]),
+                    "weights": model.coef_.flatten().tolist(),
+                }
             pred = score(a, x[1000:])
             metrics = (
                 {"r2": float(r2_score(y[1000:], pred))}

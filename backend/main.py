@@ -1,6 +1,7 @@
 import hashlib
 import json
 import logging
+import os
 import secrets
 import time
 from contextlib import asynccontextmanager
@@ -8,11 +9,15 @@ from typing import Annotated, Literal
 
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
-from engine import J, cache, db, drift, predict
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from fastapi.security import HTTPBearer
 from prometheus_client import Counter, generate_latest
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from redis.exceptions import RedisError
+
+from engine import J, cache, db, drift, predict
 from seed import initialize
 
 
@@ -22,8 +27,19 @@ async def lifespan(app):
     yield
 
 
+logger = logging.getLogger(__name__)
+SANDBOX = os.getenv("SANDBOX") == "1"
 app = FastAPI(title="ModelForge", lifespan=lifespan)
 requests = Counter("forge_http_requests", "HTTP responses", ["route", "status"])
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid_input(request, exc):
+    # Avoid returning sensitive or non-JSON values from invalid requests.
+    return JSONResponse(
+        status_code=422,
+        content={"detail": [{"loc": e["loc"], "msg": e["msg"]} for e in exc.errors()]},
+    )
 
 
 @app.middleware("http")
@@ -37,13 +53,13 @@ async def observe(request: Request, call_next):
     finally:
         route = getattr(request.scope.get("route"), "path", "unknown")
         requests.labels(route, str(code)).inc()
-        logging.warning(
+        logger.warning(
             json.dumps(
-                dict(
-                    route=route,
-                    status=code,
-                    ms=round((time.monotonic() - start) * 1000, 2),
-                )
+                {
+                    "route": route,
+                    "status": code,
+                    "ms": round((time.monotonic() - start) * 1000, 2),
+                }
             )
         )
 
@@ -57,12 +73,13 @@ def metrics():
 def health():
     with db() as c:
         c.execute("select 1")
-        return dict(
-            database=True,
-            redis=cache.ping(),
-            worker=bool(cache.get("worker")),
-            setup=not c.execute("select 1 from users").fetchone(),
-        )
+        return {
+            "database": True,
+            "sandbox": SANDBOX,
+            "redis": cache.ping(),
+            "worker": bool(cache.get("worker")),
+            "setup": not c.execute("select 1 from users").fetchone(),
+        }
 
 
 class Input(BaseModel):
@@ -96,8 +113,21 @@ def session(c, uid):
     return {"token": token}
 
 
+if SANDBOX:
+
+    @app.post("/api/guest")
+    def guest():
+        with db() as c:
+            c.execute("delete from sessions where expires<now()")
+            row = c.execute(
+                "insert into users(email,password,role) values('guest@example.org','disabled','engineer') on conflict(email) do update set role='engineer' returning id"
+            ).fetchone()
+            return session(c, row["id"])
+
+
 @app.post("/api/register", status_code=201)
 def register(data: Credentials):
+    require(not SANDBOX, "Use guest access", 403)
     with db() as c:
         hashed = ph.hash(data.password)
         c.execute("lock table users in share row exclusive mode")
@@ -112,6 +142,7 @@ def register(data: Credentials):
 
 @app.post("/api/login")
 def login(data: Credentials):
+    require(not SANDBOX, "Use guest access", 403)
     with db() as c:
         user = c.execute(
             "select * from users where email=%s", (data.email.lower(),)
@@ -220,7 +251,7 @@ def insert(c, slug, data):
         "insert into versions(slug,v,artifact,metrics,baseline) values(%s,%s,%s,%s,%s)",
         (slug, v, J(a.model_dump()), J(data.metrics), J(data.baseline)),
     )
-    return dict(slug=slug, v=v)
+    return {"slug": slug, "v": v}
 
 
 @app.post("/api/models", status_code=201)
@@ -279,7 +310,11 @@ def deploy(slug: str, target: str, user=Depends(writer)):
         elif target == "stop":
             v = None
         else:
-            require(target.isdigit() and len(target) < 9, "Invalid version", 422)
+            require(
+                target.isascii() and target.isdigit() and len(target) < 9,
+                "Invalid version",
+                422,
+            )
             v = int(target)
             require(
                 c.execute(
@@ -315,9 +350,10 @@ def active(c, slug, rows):
 def single(slug: str, row: Row, user=Depends(writer)):
     with db() as c:
         m = active(c, slug, [row])
-        return dict(
-            version=m["v"], prediction=predict(c, slug, m["v"], m["artifact"], [row])[0]
-        )
+        return {
+            "version": m["v"],
+            "prediction": predict(c, slug, m["v"], m["artifact"], [row])[0],
+        }
 
 
 @app.post("/api/batch/{slug}", status_code=202)
@@ -328,7 +364,10 @@ def queue(slug: str, rows: Rows, user=Depends(writer)):
             "insert into jobs(uid,slug,v,inputs) values(%s,%s,%s,%s) returning id,v,status",
             (user["id"], slug, m["v"], J(rows)),
         ).fetchone()
-    cache.lpush("batch", job["id"])
+    try:
+        cache.lpush("batch", job["id"])
+    except RedisError:
+        logger.warning("Job persisted. Worker will poll for it.")
     return job
 
 
@@ -373,22 +412,22 @@ def dashboard(user=Depends(me)):
         def allrows(q):
             return c.execute(q).fetchall()
 
-        return dict(
-            user=user,
-            health=health(),
-            models=allrows("select * from models order by created,slug"),
-            versions=allrows(
+        return {
+            "user": user,
+            "health": health(),
+            "models": allrows("select * from models order by created,slug"),
+            "versions": allrows(
                 """select slug,v,metrics,artifact->>'kind' as kind,artifact->'features' as features,baseline->0 as example,tracked,created from versions order by slug,v desc"""
             ),
-            releases=allrows("select * from releases order by id desc limit 100"),
-            reports=allrows("select * from reports order by id desc limit 50"),
-            history=allrows(
+            "releases": allrows("select * from releases order by id desc limit 100"),
+            "reports": allrows("select * from reports order by id desc limit 50"),
+            "history": allrows(
                 "select id,slug,v,output,cached,ms,demo,created from predictions order by id desc limit 100"
             ),
-            stats=allrows(
+            "stats": allrows(
                 """select slug,v,demo,count(*) as total,avg(ms) as mean,percentile_cont(.95) within group(order by ms) as p95,count(*) filter(where created>now()-interval '1 minute') as rpm,count(*) filter(where cached) as hits from predictions group by slug,v,demo"""
             ),
-            distribution=allrows(
+            "distribution": allrows(
                 """select slug,v,width_bucket(output,0,1,20) as bin,count(*) as total from predictions join versions using(slug,v) where artifact->>'kind'!='linear' group by slug,v,bin"""
             ),
-        )
+        }

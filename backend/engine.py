@@ -60,7 +60,7 @@ def predict(c, slug, v, a, rows, demo=False):
     ]
     values = cache.mget(keys) if not demo else [None] * len(rows)
     missing = [i for i, val in enumerate(values) if val is None]
-    results = list(map(lambda x: float(x) if x else None, values))
+    results = [float(x) if x else None for x in values]
     if missing:
         outputs = score(a, np.asarray([rows[i] for i in missing], dtype=float))
         if not np.isfinite(outputs).all():
@@ -101,21 +101,21 @@ def drift(a, ref, rows):
     before, after = frame(ref), frame(rows)
     report = Report([DataDriftPreset()]).run(reference_data=before, current_data=after)
     metrics = report.dict()["metrics"]
-    return dict(
-        n=len(rows),
-        reference=len(ref),
-        evidently=[
-            dict(name=m["metric_name"], value=m["value"])
+    return {
+        "n": len(rows),
+        "reference": len(ref),
+        "evidently": [
+            {"name": m["metric_name"], "value": m["value"]}
             for m in metrics
             if "DriftedColumnsCount" in m["metric_name"]
         ],
-        columns=[
-            dict(
-                feature=k,
-                p=float(ks_2samp(before[k], after[k]).pvalue),
-                before=float(before[k].mean()),
-                after=float(after[k].mean()),
-            )
+        "columns": [
+            {
+                "feature": k,
+                "p": float(ks_2samp(before[k], after[k]).pvalue),
+                "before": float(before[k].mean()),
+                "after": float(after[k].mean()),
+            }
             for k in before
         ],
-    )
+    }

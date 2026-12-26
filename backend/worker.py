@@ -1,7 +1,11 @@
 import logging
+import os
 import time
+from threading import Thread
 
 from engine import J, cache, db, predict
+
+logger = logging.getLogger(__name__)
 
 
 def track():
@@ -45,22 +49,29 @@ def batch():
                     (J(out), job["id"]),
                 )
         except Exception:
-            logging.exception("Batch failed")
+            logger.exception("Batch failed")
             c.execute("update jobs set status='failed' where id=%s", (job["id"],))
     return True
 
 
+def sync_loop():
+    # Remote tracking outages must not stall the batch queue.
+    while True:
+        try:
+            track()
+        except Exception:
+            logger.exception("Tracking sync failed")
+        time.sleep(30)
+
+
 if __name__ == "__main__":
-    next_sync = 0
+    if os.getenv("SANDBOX") != "1":
+        Thread(target=sync_loop, daemon=True).start()
     while True:
         try:
             cache.setex("worker", 30, "online")
-            if batch():
-                continue
-            if time.time() > next_sync:
-                next_sync = time.time() + 30
-                track()
-            cache.blpop("batch", timeout=1)
+            if not batch():
+                cache.blpop("batch", timeout=1)
         except Exception:
-            logging.exception("Worker cycle failed")
+            logger.exception("Worker cycle failed")
             time.sleep(2)

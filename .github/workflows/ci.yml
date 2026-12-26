@@ -1,0 +1,35 @@
+name: ModelForge checks
+on: [push, pull_request]
+permissions:
+  contents: read
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: npm ci && npm test && npm run build
+        working-directory: frontend
+      - run: |
+          pip install playwright ruff
+          ruff check backend
+          playwright install chromium --with-deps
+      - run: |
+          sed '/^docker compose/d' scripts/setup.sh | sh
+          docker compose build web api
+          docker compose up -d --no-build --wait db redis
+          docker compose run --rm --no-deps api pytest -q -p no:cacheprovider
+      - run: |
+          docker compose -p modelforge-check -f compose.yaml -f compose.check.yaml up --no-build -d --wait web worker mlflow
+          python scripts/browser.py
+      - if: failure()
+        run: docker compose -p modelforge-check -f compose.yaml -f compose.check.yaml logs --tail 50 api worker web
